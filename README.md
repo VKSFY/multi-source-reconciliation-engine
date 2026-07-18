@@ -1,163 +1,63 @@
 # Multi-Source Data Reconciliation Engine
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A production-style entity reconciliation engine for messy, multi-source business data.
+Takes customer/order records from CSV, Excel, an API/JSON source, and PDF exports — files that disagree on schema, formatting, and sometimes the actual values — and merges them into one deduplicated, mismatch-flagged dataset.
 
-Advanced reconciliation pipeline that ingests CSV, Excel, API JSON, and PDF/TXT table data, then:
+## Why
 
-- normalizes heterogeneous schemas and formats
-- clusters fuzzy-matchable entities across sources
-- flags duplicates and critical mismatches
-- generates reconciliation reports
-- exports a clean unified dataset (golden records)
+A friend was complaining about how much manual work goes into reconciling data across different systems (a CRM export, a finance spreadsheet, an API dump, a scanned PDF) that all describe the same customers but never agree on field names or formats. I'd been meaning to test my Python skills on something outside of tutorials, so I built the whole pipeline: ingestion, normalization, fuzzy matching, and reporting.
 
-Designed for real data issues:
+## What's actually interesting here
 
-- alias field names and per-source mapping overrides
-- missing values and multi-line fields
-- currency and numeric format inconsistencies
-- slight OCR-style corruption in digits/text
+**No `openpyxl`.** `xlsx_io.py` reads and writes `.xlsx` by treating it as what it actually is — a zip container with OOXML inside. It walks `xl/worksheets/sheet1.xml`, resolves shared-string indices against `xl/sharedStrings.xml`, and reconstructs rows from raw `<c>`/`<v>` cell nodes. Writing works the same way in reverse: hand-built `[Content_Types].xml`, `_rels`, and worksheet XML, zipped up directly.
 
-## Features
+**No PDF library required.** `pdf_io.py` can generate a minimal valid PDF from scratch — PDF object graph, xref table, trailer, byte offsets, all computed by hand — for test fixtures. Reading falls back the same way: if `pdfplumber` isn't installed, a regex pulls text runs directly out of the raw PDF content stream (`(...) Tj` operators).
 
-- Multi-source ingestion (CSV, Excel, JSON/JSONL, PDF/TXT)
-- Schema aliasing with per-source field mapping overrides
-- Fuzzy entity matching and clustering
-- Duplicate detection across systems
-- Critical-field mismatch detection
-- Golden record selection
-- Audit-ready output artifacts and reconciliation summary
+**OCR-aware normalization.** Scanned/exported records show up with `O`↔`0`, `I`/`l`↔`1`, `S`/`B`↔`8` confusion. `utils.py` runs a character-substitution pass on phone numbers and dollar amounts before parsing, so `"55O-123-4567"` and `"$1,25O.0O"` resolve correctly instead of silently failing.
 
-## Tech Stack
+**Ambiguous number formats, resolved with actual logic, not a locale flag.** `to_float()` has to decide whether `"1,234"` means one thousand two hundred thirty-four or 1.234 — it checks digit-group length after the last separator to disambiguate US thousands-commas from European decimal-commas, instead of assuming a fixed locale.
 
-- Python 3.10+
-- Streamlit (UI)
-- `rapidfuzz` (fuzzy matching)
-- `requests` (API ingestion)
-- `pdfplumber` (PDF extraction when available)
-- Built-in CSV/JSON/XML/ZIP handling for portable parsing
+**Two-pass entity matching.** `matching.py` first clusters records by hard identifiers (customer ID, email, phone), then runs a second fuzzy pass merging clusters that share a phone/DOB and a high name-similarity score (via `rapidfuzz`, with a `difflib` fallback if it's not installed) — catching the same person spelled two different ways across sources without over-merging unrelated near-matches.
 
-## Why This Exists
+## How it works
+Ingestion → Normalization → Matching/Clustering → Mismatch detection → Golden record output
 
-Operational data rarely lives in one clean source. Finance exports, storefront systems, APIs, and invoice documents often disagree on schema, formatting, and even values. This project reconciles those inputs into one auditable, unified dataset with mismatch and duplicate visibility.
+1. **Ingest** — CSV, Excel (own OOXML reader), API (local JSON/JSONL or live HTTP), PDF (via `pdfplumber` or the regex fallback).
+2. **Normalize** — field aliasing (`customer_id`/`id`/`cust_id` all map to one canonical key), OCR correction, date/phone/currency parsing.
+3. **Match** — hard-key clustering, then fuzzy merge pass on the leftovers.
+4. **Reconcile** — for each cluster, pick the most-complete record per field (weighted by configured source priority) into one "golden" record, and flag any critical field where sources actually disagree.
+5. **Output** — `normalized_records.csv`, `duplicate_records.csv`, `mismatch_report.csv`, `unified_dataset.csv`, `reconciliation_report.json`.
 
-## How It Works
-
-1. Ingest raw records from CSV, Excel, API JSON/JSONL, and PDF/TXT tables.
-2. Normalize schema and data formats (aliases, dates, phones, amounts, currency).
-3. Match and cluster entities using key-based and fuzzy logic.
-4. Generate duplicate reports, mismatch reports, and golden unified records.
-
-## Architecture
-
-```text
-┌─────────────┐    ┌───────────────┐    ┌──────────────┐    ┌─────────────┐
-│  Ingestion  │ -> │ Normalization │ -> │   Matching   │ -> │  Reporting  │
-└─────────────┘    └───────────────┘    └──────────────┘    └─────────────┘
-```
-
-## Project Structure
-
-```text
-.
-├─ configs/
-│  └─ reconciliation_config.json
-├─ scripts/
-│  ├─ generate_sample_data.py
-│  └─ run_demo.py
-├─ src/recon_engine/
-│  ├─ cli.py
-│  ├─ config.py
-│  ├─ engine.py
-│  ├─ ingestion.py
-│  ├─ matching.py
-│  ├─ normalization.py
-│  ├─ pdf_io.py
-│  ├─ reporting.py
-│  └─ xlsx_io.py
-├─ tests/
-│  └─ test_engine.py
-└─ ui_streamlit.py
-```
-
-## Launch UI (Recommended)
-
-To launch the interactive app:
+## Running it
 
 ```bash
+pip install -r requirements.txt
+
+# Generates sample data across all 4 source types, runs the full pipeline
+python scripts/run_demo.py
+
+# Or point it at your own sources via config
+python -m src.recon_engine --config configs/reconciliation_config.json
+
+# Or use the Streamlit UI to upload files and map fields interactively
 streamlit run ui_streamlit.py
 ```
 
-UI workflow:
+Config maps each source to a type/path, sets a similarity threshold for fuzzy matching, and lets you define field aliases per-source (e.g. one system calls it `order_total`, another calls it `net_amount` — both map to `amount`).
 
-- Upload files or paste local file paths.
-- Review detected fields per source.
-- Map source fields to canonical fields (or ignore).
-- Tune fuzzy matching threshold and mismatch columns.
-- Run reconciliation and inspect summary/output path.
-
-## CLI / Config Run
-
-To run the engine with a config file:
-
-```bash
-python -m src.recon_engine --config configs/reconciliation_config.json
-```
-
-Example config snippet:
-
-```json
-{
-  "sources": [
-    { "name": "shopify", "type": "csv", "path": "data/source_shopify.csv" },
-    { "name": "quickbooks", "type": "excel", "path": "data/source_quickbooks.xlsx" },
-    { "name": "api", "type": "api", "path": "data/source_api.json" },
-    { "name": "invoices", "type": "pdf", "path": "data/source_invoices.pdf" }
-  ],
-  "similarity_threshold": 0.88,
-  "field_aliases": {
-    "order_id": ["order_id", "invoice_id", "txn_id"],
-    "amount": ["amount", "total_amount", "invoice_total"]
-  }
-}
-```
-
-## Demo and Validation
-
-To generate sample sources and run reconciliation:
-
-```bash
-python scripts/run_demo.py
-```
-
-To run validation checks:
+## Tests
 
 ```bash
 python tests/test_engine.py
 ```
 
-## Output Artifacts
+Runs the demo pipeline end-to-end against generated sample data and asserts on record counts, duplicate groups, and mismatch counts.
 
-Generated in configured output folder (default `output/`):
+## Known limitations
 
-- `normalized_records.csv`
-- `duplicate_records.csv`
-- `mismatch_report.csv`
-- `unified_dataset.csv`
-- `reconciliation_report.json`
+- The PDF reader assumes a simple, roughly tabular text layout — it's not going to parse a scanned invoice with a complex multi-column layout.
+- Fuzzy matching threshold is global, not per-field — a project-specific tuning pass would help if names and addresses need different tolerance.
+- No persistence layer; each run is stateless and re-ingests everything from scratch.
 
-Example `unified_dataset.csv` rows:
+## License
 
-```csv
-group_id,customer_id,order_id,name,email,amount,currency,has_mismatch,golden_source
-G00001,CUST-1001,INV-9001,Alice Johnson,alice@example.com,1210.0,USD,yes,finance_excel
-G00002,CUST-1003,INV-9033,Carla Diaz,carla@example.com,990.0,USD,yes,ops_api
-G00003,CUST-1004,INV-9050,David Lee,david.lee@example.com,150.75,USD,no,ops_api
-```
-
-## Notes
-
-- API source can be local JSON/JSONL or HTTP endpoint.
-- Excel reader is internal and optimized for common single-sheet table layouts.
-- PDF parser supports `pdfplumber` text extraction (if installed) with fallback parsing.
-- Extend aliases via config `field_aliases`; override per-source mappings with `field_map`.
+MIT
