@@ -60,26 +60,41 @@ def parse_date(value: Any) -> str:
 
 
 def to_float(value: Any) -> float | None:
+    """Parse a money string without knowing which locale it came from.
+
+    - Both separators present: the last one is the decimal point, so
+      "1,234.56" and "1.234,56" are both 1234.56.
+    - One comma: thousands if exactly three digits follow it ("1,234"),
+      otherwise decimal ("12,50", "0,125").
+    - One dot: always decimal. "1.234" is ambiguous and is read as 1.234.
+    - The same separator repeated: thousands ("1,234,567", "1.234.567").
+
+    Returns None when the string isn't a number.
+    """
     raw = clean_string(value)
     if not raw:
         return None
     raw = raw.replace(" ", "")
     raw = re.sub(r"(?i)(usd|eur|gbp|cad|aud|inr|jpy)", "", raw)
-    raw = raw.replace("$", "").replace("€", "").replace("£", "")
     raw = raw.translate(OCR_CHAR_MAP)
+    raw = re.sub(r"[^0-9.,\-]", "", raw)
 
     if "," in raw and "." in raw:
-        raw = raw.replace(",", "")
-    elif "," in raw and raw.count(",") == 1:
+        decimal = "," if raw.rfind(",") > raw.rfind(".") else "."
+        if raw.count(decimal) > 1:
+            return None
+        raw = raw.replace("." if decimal == "," else ",", "").replace(decimal, ".")
+    elif raw.count(",") == 1:
         left, right = raw.split(",")
-        if len(right) in (1, 2):
-            raw = f"{left}.{right}"
-        else:
-            raw = left + right
-    else:
+        thousands = len(right) == 3 and left.lstrip("-") not in ("", "0")
+        raw = left + right if thousands else f"{left}.{right}"
+    elif "," in raw:
         raw = raw.replace(",", "")
+    elif raw.count(".") > 1:
+        if not re.fullmatch(r"-?\d{1,3}(\.\d{3})+", raw):
+            return None
+        raw = raw.replace(".", "")
 
-    raw = re.sub(r"[^0-9.\-]", "", raw)
     try:
         return float(raw)
     except ValueError:

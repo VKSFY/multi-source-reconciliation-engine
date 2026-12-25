@@ -12,9 +12,9 @@ A friend was complaining about how much manual work goes into reconciling data a
 
 **No PDF library required.** `pdf_io.py` can generate a minimal valid PDF from scratch — PDF object graph, xref table, trailer, byte offsets, all computed by hand — for test fixtures. Reading falls back the same way: if `pdfplumber` isn't installed, a regex pulls text runs directly out of the raw PDF content stream (`(...) Tj` operators).
 
-**OCR-aware normalization.** Scanned/exported records show up with `O`↔`0`, `I`/`l`↔`1`, `S`/`B`↔`8` confusion. `utils.py` runs a character-substitution pass on phone numbers and dollar amounts before parsing, so `"55O-123-4567"` and `"$1,25O.0O"` resolve correctly instead of silently failing.
+**OCR-aware normalization.** Scanned/exported records show up with `O`↔`0`, `I`/`l`↔`1`, `S`↔`5`, `B`↔`8` confusion. `utils.py` runs a character-substitution pass on phone numbers and dollar amounts before parsing, so `"55O-123-4567"` and `"$1,25O.0O"` resolve correctly instead of silently failing.
 
-**Ambiguous number formats, resolved with actual logic, not a locale flag.** `to_float()` has to decide whether `"1,234"` means one thousand two hundred thirty-four or 1.234 — it checks digit-group length after the last separator to disambiguate US thousands-commas from European decimal-commas, instead of assuming a fixed locale.
+**Ambiguous number formats, resolved with actual logic, not a locale flag.** `to_float()` works out which separator is the decimal point instead of assuming a fixed locale. If a number has both, the last one is the decimal, so `"$1,234.56"` and `"€1.234,56"` both come out as 1234.56. A lone comma counts as thousands only when exactly three digits follow it: `"1,234"` is 1234, `"12,50"` is 12.5. One case can't be settled from the string alone: a single dot is always read as a decimal, so `"1.234"` is 1.234 even if the source meant one thousand two hundred thirty-four.
 
 **Two-pass entity matching.** `matching.py` first clusters records by hard identifiers (customer ID, email, phone), then runs a second fuzzy pass merging clusters that share a phone/DOB and a high name-similarity score (via `rapidfuzz`, with a `difflib` fallback if it's not installed) — catching the same person spelled two different ways across sources without over-merging unrelated near-matches.
 

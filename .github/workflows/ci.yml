@@ -25,4 +25,5 @@ jobs:
 
       - name: Run tests
         run: |
+          python tests/test_to_float.py
           python tests/test_engine.py
